@@ -152,6 +152,7 @@ export const THEME_MODE_KEY = 'app_theme_mode';
 
 export const ROLE_LABEL: Record<string, string> = {
   super_admin: 'Super Admin',
+  admin: 'Admin',
   sales_manager: 'Sales Manager',
   salesman: 'Salesman',
 };

@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ActivityIndicator, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as Updates from 'expo-updates';
+import { DevSettings } from 'react-native';
 import { useAuth } from '@/src/auth';
 import { theme, ROLE_LABEL, THEME_MODE_KEY, type ThemeMode } from '@/src/theme';
 import { storage } from '@/src/utils/storage';
@@ -42,11 +43,29 @@ export default function MoreScreen() {
     showToast(`Switching to ${next} theme…`, 'success');
     // A JS reload is required for RN's StyleSheet-captured colours to pick
     // up the new palette across every already-mounted screen.
-    setTimeout(() => {
+    setTimeout(async () => {
+      // Web preview: expo-updates is a no-op, so fall back to a full page
+      // reload which is functionally equivalent for the RN-Web bundle.
+      if (Platform.OS === 'web') {
+        // @ts-ignore - `location` is defined on RN-Web at runtime
+        if (typeof window !== 'undefined' && window.location?.reload) {
+          window.location.reload();
+          return;
+        }
+      }
+      // Native dev (Expo Go) — DevSettings.reload() gives us a fast JS reload.
+      if (__DEV__ && DevSettings && typeof DevSettings.reload === 'function') {
+        try {
+          DevSettings.reload();
+          return;
+        } catch {
+          // fall through to expo-updates
+        }
+      }
       try {
-        Updates.reloadAsync();
+        await Updates.reloadAsync();
       } catch {
-        // Expo Go / dev — silently ignore; next cold start applies the mode.
+        // Nothing else to do — the setting is saved; next cold start applies it.
         setSwitchingTheme(false);
       }
     }, 300);

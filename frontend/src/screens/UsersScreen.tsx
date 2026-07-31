@@ -33,7 +33,7 @@ interface UserRow {
   id: string;
   email: string;
   name: string;
-  role: 'super_admin' | 'sales_manager' | 'salesman';
+  role: 'super_admin' | 'admin' | 'sales_manager' | 'salesman';
   manager_id?: string | null;
   active: boolean;
   phone?: string | null;
@@ -64,7 +64,7 @@ export default function UsersScreen() {
   const [fName, setFName] = useState('');
   const [fEmail, setFEmail] = useState('');
   const [fPhone, setFPhone] = useState('');
-  const [fRole, setFRole] = useState<'salesman' | 'sales_manager' | 'super_admin'>('salesman');
+  const [fRole, setFRole] = useState<'salesman' | 'sales_manager' | 'admin' | 'super_admin'>('salesman');
   const [fManager, setFManager] = useState<string | null>(null);
   const [fCity, setFCity] = useState('');
   const [fState, setFState] = useState('');
@@ -85,7 +85,7 @@ export default function UsersScreen() {
   } | null>(null);
 
   const [query, setQuery] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'super_admin' | 'sales_manager' | 'salesman'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'super_admin' | 'admin' | 'sales_manager' | 'salesman'>('all');
   const [cityFilter, setCityFilter] = useState<string | null>(null);
   const [cities, setCities] = useState<City[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -518,7 +518,7 @@ export default function UsersScreen() {
                 testID="users-search"
               />
               <View style={styles.chipsRow}>
-                {(['all', 'super_admin', 'sales_manager', 'salesman'] as const).map((r) => (
+                {(['all', 'super_admin', 'admin', 'sales_manager', 'salesman'] as const).map((r) => (
                   <TouchableOpacity
                     key={r}
                     style={[styles.chip, roleFilter === r && styles.chipActive]}
@@ -528,7 +528,15 @@ export default function UsersScreen() {
                     <Text
                       style={[styles.chipText, roleFilter === r && styles.chipTextActive]}
                     >
-                      {r === 'all' ? 'All' : r === 'super_admin' ? 'Admins' : r === 'sales_manager' ? 'Managers' : 'Salesmen'}
+                      {r === 'all'
+                        ? 'All'
+                        : r === 'super_admin'
+                        ? 'Super Admins'
+                        : r === 'admin'
+                        ? 'Admins'
+                        : r === 'sales_manager'
+                        ? 'Managers'
+                        : 'Salesmen'}
                     </Text>
                   </TouchableOpacity>
                 ))}

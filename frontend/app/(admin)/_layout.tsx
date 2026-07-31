@@ -17,7 +17,7 @@ export default function AdminLayout() {
       </View>
     );
   if (!user) return <Redirect href="/login" />;
-  if (user.role !== 'super_admin') {
+  if (user.role !== 'super_admin' && user.role !== 'admin') {
     if (user.role === 'sales_manager') return <Redirect href="/(manager)/dashboard" />;
     return <Redirect href="/(salesman)/home" />;
   }

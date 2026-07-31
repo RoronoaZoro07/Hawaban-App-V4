@@ -56,7 +56,30 @@ api_router = APIRouter(prefix='/api')
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-ROLES = ('super_admin', 'sales_manager', 'salesman')
+ROLES = ('super_admin', 'admin', 'sales_manager', 'salesman')
+# Numeric rank — higher = more authority. Used by HR approvals so a request
+# always flows to the role directly above the applicant.
+ROLE_RANK = {
+    'salesman': 1,
+    'sales_manager': 2,
+    'admin': 3,
+    'super_admin': 4,
+}
+
+
+def _approver_role_for(applicant_role: str) -> Optional[str]:
+    """Which role approves leave for the given applicant role.
+
+    salesman → sales_manager (city-scoped)
+    sales_manager → admin (global)
+    admin → super_admin (global)
+    super_admin → None (can't request leave)
+    """
+    return {
+        'salesman': 'sales_manager',
+        'sales_manager': 'admin',
+        'admin': 'super_admin',
+    }.get(applicant_role)
 security = HTTPBearer(auto_error=True)
 
 # Geo-fence radius for check-in validation (metres)
@@ -998,8 +1021,8 @@ async def create_user(
         'created_at': now_iso(),
     }
     await db.users.insert_one(doc)
-    # If we just created a salesman, seed leave balances for the current year.
-    if doc['role'] == 'salesman':
+    # Seed leave balances for anyone who can now request time off.
+    if doc['role'] in ('salesman', 'sales_manager', 'admin'):
         try:
             await _init_leave_balances_for_salesman(doc['id'])
         except Exception as e:  # noqa: BLE001
@@ -3676,12 +3699,14 @@ async def _init_leave_balances_for_salesman(salesman_id: str, year: Optional[int
 
 
 async def _init_leave_balances_for_type(leave_type_id: str, annual_days: float, year: Optional[int] = None) -> None:
-    """When a new leave type is added, seed balances for every active salesman."""
+    """When a new leave type is added, seed balances for everyone who can
+    raise a leave request (salesman, sales_manager, admin)."""
     year = year or _current_year()
-    salesmen = await db.users.find(
-        {'role': 'salesman', 'active': True}, {'_id': 0, 'id': 1}
+    users = await db.users.find(
+        {'role': {'$in': ['salesman', 'sales_manager', 'admin']}, 'active': True},
+        {'_id': 0, 'id': 1},
     ).to_list(5000)
-    for s in salesmen:
+    for s in users:
         existing = await db.leave_balances.find_one(
             {'salesman_id': s['id'], 'leave_type_id': leave_type_id, 'year': year},
             {'_id': 0},
@@ -3732,6 +3757,75 @@ async def _request_public(r: dict) -> dict:
 async def _manager_owns_request(manager: dict, req: dict) -> bool:
     sm = await db.users.find_one({'id': req.get('salesman_id')}, {'_id': 0})
     return await _manager_owns_salesman(manager, sm) if sm else False
+
+
+async def _can_approve_hr_request(user: dict, req: dict) -> bool:
+    """Enforce the role hierarchy for HR approvals.
+
+    A request can only be actioned by the role directly above the applicant:
+      salesman      → sales_manager (city-scoped) or super_admin
+      sales_manager → admin (global) or super_admin
+      admin         → super_admin
+
+    super_admin retains an escape-hatch: it can act on any request in the
+    system so the org never gets stuck if an admin/manager seat is vacant.
+    """
+    applicant = await db.users.find_one({'id': req.get('salesman_id')}, {'_id': 0})
+    if not applicant:
+        return False
+    role = user.get('role')
+    applicant_role = applicant.get('role', 'salesman')
+    if role == 'super_admin':
+        return True
+    if role == 'admin':
+        # Admin approves any sales_manager's request across the org.
+        return applicant_role == 'sales_manager'
+    if role == 'sales_manager':
+        # Managers only handle the salesmen they own via city scoping.
+        if applicant_role != 'salesman':
+            return False
+        return await _manager_owns_salesman(user, applicant)
+    return False
+
+
+async def _notify_approvers(applicant: dict, request_id: str, applicant_name: str) -> None:
+    """Fan out a `hr_request_created` notification to whoever needs to
+    approve this request. Falls back one rung up if the expected approver
+    role has no active users (e.g. no admin seated yet).
+    """
+    applicant_role = applicant.get('role', 'salesman')
+    approver_role = _approver_role_for(applicant_role)
+    if not approver_role:
+        return
+    recipients: List[dict] = []
+    if approver_role == 'sales_manager':
+        # City-scoped managers.
+        recipients = await db.users.find(
+            {'role': 'sales_manager', 'city_id': applicant.get('city_id'), 'active': True},
+            {'_id': 0, 'id': 1},
+        ).to_list(1000)
+    else:
+        # 'admin' or 'super_admin' — global.
+        recipients = await db.users.find(
+            {'role': approver_role, 'active': True},
+            {'_id': 0, 'id': 1},
+        ).to_list(1000)
+    # Fallback: if there are no users at the expected approver rank, escalate.
+    if not recipients:
+        fallback_role = _approver_role_for(approver_role) or 'super_admin'
+        recipients = await db.users.find(
+            {'role': fallback_role, 'active': True}, {'_id': 0, 'id': 1}
+        ).to_list(1000)
+    body_txt = f'{applicant_name} requested time off — tap to review.'
+    for r in recipients:
+        await create_notification(
+            user_id=r['id'],
+            ntype='hr_request_created',
+            title='New leave request',
+            body=body_txt,
+            ref_type='hr_request',
+            ref_id=request_id,
+        )
 
 
 def _parse_hhmm_to_minutes(hhmm: str) -> Optional[int]:
@@ -3906,17 +4000,25 @@ async def hr_list_leave_balances(
     user=Depends(get_current_user),
 ):
     year = int(year or _current_year())
-    # Determine target salesman_id + access rules
-    if user['role'] == 'salesman':
+    # Applicant can always see their own balance (salesman, manager, admin).
+    # For someone else, only the "approver" role for that person's role can peek.
+    if not salesman_id or salesman_id == user['id']:
         target_id = user['id']
     else:
-        if not salesman_id:
-            raise HTTPException(400, 'salesman_id is required')
-        target_user = await db.users.find_one({'id': salesman_id, 'role': 'salesman'}, {'_id': 0})
+        target_user = await db.users.find_one({'id': salesman_id}, {'_id': 0})
         if not target_user:
-            raise HTTPException(404, 'Salesman not found')
-        if user['role'] == 'sales_manager' and not await _manager_owns_salesman(user, target_user):
-            raise HTTPException(404, 'Salesman not found')
+            raise HTTPException(404, 'User not found')
+        allowed = False
+        role = user.get('role')
+        target_role = target_user.get('role')
+        if role == 'super_admin':
+            allowed = True
+        elif role == 'admin' and target_role in ('sales_manager', 'salesman'):
+            allowed = True
+        elif role == 'sales_manager' and target_role == 'salesman':
+            allowed = await _manager_owns_salesman(user, target_user)
+        if not allowed:
+            raise HTTPException(404, 'User not found')
         target_id = salesman_id
     # Ensure balances are initialised (idempotent).
     await _init_leave_balances_for_salesman(target_id, year)
@@ -3987,7 +4089,13 @@ async def _validate_request_body(body: HrRequestIn) -> tuple[float, str, str]:
 
 
 @api_router.post('/hr/requests', response_model=HrRequestOut)
-async def hr_create_request(body: HrRequestIn, user=Depends(require_role('salesman'))):
+async def hr_create_request(
+    body: HrRequestIn,
+    # Anyone below super_admin can raise a leave request. Salesman leave goes
+    # to their sales_manager, sales_manager leave goes to admin, admin leave
+    # goes to super_admin.
+    user=Depends(require_role('salesman', 'sales_manager', 'admin')),
+):
     days_count, date_from, date_to = await _validate_request_body(body)
     lt = await db.leave_types.find_one({'id': body.leave_type_id}, {'_id': 0})
     if not lt:
@@ -4024,22 +4132,8 @@ async def hr_create_request(body: HrRequestIn, user=Depends(require_role('salesm
         'decision_reason': None,
     }
     await db.hr_requests.insert_one(doc.copy())
-    # Notify managers in the salesman's city.
-    if user.get('city_id'):
-        managers = await db.users.find(
-            {'role': 'sales_manager', 'city_id': user['city_id'], 'active': True},
-            {'_id': 0, 'id': 1},
-        ).to_list(200)
-        for m in managers:
-            await create_notification(
-                user_id=m['id'],
-                ntype='hr_request_created',
-                title='New leave request',
-                body=f"{user.get('name', 'A salesman')} · {lt.get('name', 'Leave')} · {date_from}"
-                     + (f" – {date_to}" if date_to != date_from else ''),
-                ref_type='hr_request',
-                ref_id=doc['id'],
-            )
+    # Fan out `hr_request_created` notifications up the chain per role.
+    await _notify_approvers(user, doc['id'], user.get('name', 'Someone'))
     return await _request_public(doc)
 
 
@@ -4065,6 +4159,31 @@ async def hr_list_requests(
             q['salesman_id'] = salesman_id
         else:
             q['salesman_id'] = {'$in': team}
+    elif user['role'] == 'admin':
+        # Admin sees every sales_manager's requests (they're the approvers
+        # for that rung). They can also filter by a specific applicant.
+        manager_ids = [
+            m['id']
+            for m in await db.users.find(
+                {'role': 'sales_manager'}, {'_id': 0, 'id': 1}
+            ).to_list(2000)
+        ]
+        if salesman_id:
+            if salesman_id not in manager_ids:
+                return []
+            q['salesman_id'] = salesman_id
+        elif city_id:
+            sms = await db.users.find(
+                {'role': 'sales_manager', 'city_id': city_id}, {'_id': 0, 'id': 1}
+            ).to_list(2000)
+            ids = [s['id'] for s in sms]
+            if not ids:
+                return []
+            q['salesman_id'] = {'$in': ids}
+        else:
+            if not manager_ids:
+                return []
+            q['salesman_id'] = {'$in': manager_ids}
     else:
         # super_admin
         if salesman_id:
@@ -4082,24 +4201,36 @@ async def hr_list_requests(
 
 
 @api_router.get('/hr/requests/pending-count')
-async def hr_pending_count(user=Depends(require_role('sales_manager', 'super_admin'))):
+async def hr_pending_count(user=Depends(require_role('sales_manager', 'admin', 'super_admin'))):
     q: dict = {'status': 'pending'}
     if user['role'] == 'sales_manager':
         team = await _team_salesman_ids(user['id'])
         if not team:
             return {'count': 0}
         q['salesman_id'] = {'$in': team}
+    elif user['role'] == 'admin':
+        # Admin's queue: pending requests raised by any sales_manager.
+        manager_ids = [
+            m['id']
+            for m in await db.users.find(
+                {'role': 'sales_manager'}, {'_id': 0, 'id': 1}
+            ).to_list(2000)
+        ]
+        if not manager_ids:
+            return {'count': 0}
+        q['salesman_id'] = {'$in': manager_ids}
     n = await db.hr_requests.count_documents(q)
     return {'count': n}
 
 
 @api_router.post('/hr/requests/{request_id}/approve', response_model=HrRequestOut)
-async def hr_approve_request(request_id: str, user=Depends(require_role('sales_manager', 'super_admin'))):
+async def hr_approve_request(request_id: str, user=Depends(require_role('sales_manager', 'admin', 'super_admin'))):
     r = await db.hr_requests.find_one({'id': request_id}, {'_id': 0})
     if not r:
         raise HTTPException(404, 'Request not found')
-    if user['role'] == 'sales_manager' and not await _manager_owns_request(user, r):
-        # 404 (not 403) — matches the by-ID security pattern used elsewhere.
+    if not await _can_approve_hr_request(user, r):
+        # 404 (not 403) — matches the by-ID security pattern used elsewhere
+        # so people can't infer the existence of requests they can't see.
         raise HTTPException(404, 'Request not found')
     if r.get('status') != 'pending':
         raise HTTPException(400, f"Request is already {r.get('status')}")
@@ -4128,7 +4259,7 @@ async def hr_approve_request(request_id: str, user=Depends(require_role('sales_m
         }},
     )
     updated = await db.hr_requests.find_one({'id': request_id}, {'_id': 0})
-    # Notify the salesman
+    # Notify the applicant
     await create_notification(
         user_id=r['salesman_id'],
         ntype='hr_request_approved',
@@ -4142,12 +4273,12 @@ async def hr_approve_request(request_id: str, user=Depends(require_role('sales_m
 
 @api_router.post('/hr/requests/{request_id}/reject', response_model=HrRequestOut)
 async def hr_reject_request(
-    request_id: str, body: HrRejectIn, user=Depends(require_role('sales_manager', 'super_admin'))
+    request_id: str, body: HrRejectIn, user=Depends(require_role('sales_manager', 'admin', 'super_admin'))
 ):
     r = await db.hr_requests.find_one({'id': request_id}, {'_id': 0})
     if not r:
         raise HTTPException(404, 'Request not found')
-    if user['role'] == 'sales_manager' and not await _manager_owns_request(user, r):
+    if not await _can_approve_hr_request(user, r):
         raise HTTPException(404, 'Request not found')
     if r.get('status') != 'pending':
         raise HTTPException(400, f"Request is already {r.get('status')}")
@@ -4182,14 +4313,14 @@ class HrCancelIn(BaseModel):
 async def hr_cancel_request(
     request_id: str,
     body: HrCancelIn,
-    user=Depends(require_role('sales_manager', 'super_admin')),
+    user=Depends(require_role('sales_manager', 'admin', 'super_admin')),
 ):
     """Cancel an approved (or pending) leave request. Optionally refund some or
-    all of the days back to the salesman's balance."""
+    all of the days back to the applicant's balance."""
     r = await db.hr_requests.find_one({'id': request_id}, {'_id': 0})
     if not r:
         raise HTTPException(404, 'Request not found')
-    if user['role'] == 'sales_manager' and not await _manager_owns_request(user, r):
+    if not await _can_approve_hr_request(user, r):
         raise HTTPException(404, 'Request not found')
     if r.get('status') == 'cancelled':
         raise HTTPException(400, 'Request is already cancelled')
@@ -4247,7 +4378,7 @@ async def hr_cancel_request(
 @api_router.get('/hr/analytics/summary')
 async def hr_analytics_summary(
     city_id: Optional[str] = None,
-    user=Depends(require_role('sales_manager', 'super_admin')),
+    user=Depends(require_role('sales_manager', 'admin', 'super_admin')),
 ):
     """Analytics tile for the admin/manager dashboard.
     Returns: {leaves_by_type: [{leave_type_name, days}], top_late: [{salesman_id, name, late_count}]}"""
@@ -4376,7 +4507,7 @@ async def hr_on_leave(
     async for u in db.users.find({'id': {'$in': sm_ids}}, {'_id': 0}):
         users_by_id[u['id']] = u
     def in_scope(u: dict) -> bool:
-        if user['role'] == 'super_admin':
+        if user['role'] in ('super_admin', 'admin'):
             if city_id:
                 return u.get('city_id') == city_id
             return True
@@ -4414,7 +4545,7 @@ async def hr_on_leave(
 async def hr_availability(
     date: str,
     salesman_ids: Optional[str] = None,  # comma-separated
-    user=Depends(require_role('super_admin', 'sales_manager')),
+    user=Depends(require_role('super_admin', 'admin', 'sales_manager')),
 ):
     """For the assign-visits picker. Returns per-salesman approved leave state
     on the given date. `salesman_ids` restricts the query; if omitted, returns

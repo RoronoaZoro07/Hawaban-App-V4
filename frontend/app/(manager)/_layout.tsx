@@ -18,7 +18,7 @@ export default function ManagerLayout() {
     );
   if (!user) return <Redirect href="/login" />;
   if (user.role !== 'sales_manager') {
-    if (user.role === 'super_admin') return <Redirect href="/(admin)/dashboard" />;
+    if (user.role === 'super_admin' || user.role === 'admin') return <Redirect href="/(admin)/dashboard" />;
     return <Redirect href="/(salesman)/home" />;
   }
 

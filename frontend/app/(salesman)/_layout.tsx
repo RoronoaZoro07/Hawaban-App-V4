@@ -13,7 +13,7 @@ export default function SalesmanLayout() {
   if (loading) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={theme.colors.brandPrimary} /></View>;
   if (!user) return <Redirect href="/login" />;
   if (user.role !== 'salesman') {
-    if (user.role === 'super_admin') return <Redirect href="/(admin)/dashboard" />;
+    if (user.role === 'super_admin' || user.role === 'admin') return <Redirect href="/(admin)/dashboard" />;
     return <Redirect href="/(manager)/dashboard" />;
   }
 

@@ -19,7 +19,7 @@ export default function Index() {
 
   if (!user) return <Redirect href="/login" />;
 
-  if (user.role === 'super_admin') return <Redirect href="/(admin)/dashboard" />;
+  if (user.role === 'super_admin' || user.role === 'admin') return <Redirect href="/(admin)/dashboard" />;
   if (user.role === 'sales_manager') return <Redirect href="/(manager)/dashboard" />;
   return <Redirect href="/(salesman)/home" />;
 }

@@ -99,6 +99,7 @@ export function RolePicker({
   const roles = [
     { key: 'salesman', label: 'Salesman' },
     { key: 'sales_manager', label: 'Manager' },
+    { key: 'admin', label: 'Admin' },
     { key: 'super_admin', label: 'Super Admin' },
   ];
   return (
