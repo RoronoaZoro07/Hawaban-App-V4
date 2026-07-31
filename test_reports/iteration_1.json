@@ -1,0 +1,51 @@
+{
+  "summary": "Backend-only tests for Hawaban SalesBeat: cities soft-delete + create/list/auth, HR cancel-with-refund (full/half/none), HR analytics summary, on-leave, and availability. 21/21 tests passed when executed serially (pytest -n 0). All refund modes correctly adjust leave_balance.used; hr_request_cancelled notification is emitted to the salesman; managers CAN cancel their own team's requests (per user's product choice); non-super_admin correctly gets 403 on POST/DELETE /api/cities; soft-deleted city disappears from GET /api/cities and GET /api/users/cities; re-creating a soft-deleted city un-deletes idempotently.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "/api/auth/request-otp",
+        "issue": "Requesting a new OTP does `db.otps.delete_many({email})` before insert. Under concurrent test workers (pytest-xdist default -n 2), worker A's OTP is invalidated the moment worker B requests one for the same email, causing 400 on verify. Configured pytest.ini forces -n 2 --dist loadscope; the shared super_admin_token fixture runs once per worker, so two workers concurrently OTP the seeded super_admin and one always loses the race. Not a product bug per se (single-user login is fine), but the test suite has to be run with `-n 0` today. Suggestion: keep the last N recent (non-used, non-expired) codes valid rather than delete_many, or serialize the fixture across xdist workers via a filelock."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/conftest.py",
+    "/app/backend/tests/test_cities.py",
+    "/app/backend/tests/test_hr_cancel_refund.py",
+    "/app/backend/tests/test_hr_analytics.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Consider making /api/auth/request-otp tolerate concurrent code issuance (don't wipe on each request, or keep last-N valid). Right now the test suite must run with `-n 0` to avoid a race in the shared super_admin fixture; parallel xdist run yields spurious 400 Bad Request on /verify-otp. Not blocking, but worth noting.",
+    "test_credentials.md references OTP endpoints as /api/auth/otp/request and /api/auth/otp/verify but the code exposes /api/auth/request-otp and /api/auth/verify-otp. Update the memory doc to match reality.",
+    "(Follow-up from user's original prompt, already documented by main agent) Add a dedicated `admin` role separate from `super_admin` for the cancel-leave permission."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 4658 lines — well above the 700-line guideline. Consider splitting HR, cities, notifications, and visits into separate routers/modules.",
+    "Cities upsert relies on a unique index on `name_lower`; two concurrent POSTs with the same city name will race the index. Handled OK today (Mongo raises, caller gets 500). Consider catching DuplicateKeyError and returning the existing row for a fully idempotent create.",
+    "hr_cancel_request: when refund='half' and days_count is odd (e.g., 3), refunded=round(1.5,2)=1.5 — leaves 0.5 fractional 'used'. Confirmed working, but worth documenting for accounting clarity.",
+    "hr_cancel_request notification: refund_note handling only runs when was_approved is True; for a pending cancellation the salesman sees the raw reason with no context, which is acceptable but slightly inconsistent."
+  ],
+  "updated_files": [
+    "/app/backend/tests/conftest.py (new)",
+    "/app/backend/tests/test_cities.py (new)",
+    "/app/backend/tests/test_hr_cancel_refund.py (new)",
+    "/app/backend/tests/test_hr_analytics.py (new)"
+  ],
+  "success_rate": {
+    "backend": "100% (21/21)",
+    "frontend": "not tested (per request)"
+  },
+  "seed_data_creation": "Created ephemeral cities (TEST_CITY_*, TEST_HRCITY_*, TEST_AUTH_CITY_*), a manager (test_hrmgr_*@asapinfotech.com), a salesman (test_hrsm_*@asapinfotech.com), and a leave type (TEST_LT_*). The city tests soft-delete their own city as cleanup; user + leave-type rows remain in the test DB (test_database) and are inert.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run backend tests with `cd /app/backend && python -m pytest tests/ -v -n 0` — parallel mode currently fails because /api/auth/request-otp deletes prior OTPs per email; xdist workers race on the shared super_admin login. All new endpoints from this iteration are covered: cities soft-delete (GET/POST/DELETE + un-delete idempotency + 403 for non-super_admin), HR cancel with refund full/half/none + notification emission, HR analytics summary shape, on-leave (default + specific date + bad-date 400), availability (with/without ids + validation).",
+  "rca_of_issue": "N/A — no product bugs found. The only observation is a test-infra friction: /api/auth/request-otp is destructive per-email, so concurrent test workers cannot each obtain a valid code for the same user."
+}

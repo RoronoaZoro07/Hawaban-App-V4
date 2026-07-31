@@ -10,7 +10,15 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.workforceintel.jttfdx"
+      "bundleIdentifier": "com.emergent.salesopsapp.hesbtn",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Capture photos during dealer visits",
+        "NSLocationWhenInUseUsageDescription": "Record GPS at check-in and check-out",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Track your route between visits while on the clock",
+        "NSLocationAlwaysUsageDescription": "Track your route between visits while on the clock",
+        "NSPhotoLibraryUsageDescription": "Save visit photos to your library",
+        "UIBackgroundModes": ["location", "fetch"]
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -18,7 +26,15 @@
         "backgroundColor": "#000000"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.emergent.workforceintel.jttfdx"
+      "package": "com.emergent.salesopsapp.hesbtn",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -27,6 +43,16 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "SalesBeat tracks your route while you're clocked in.",
+          "locationWhenInUsePermission": "SalesBeat records GPS at check-in and check-out.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
       [
         "expo-splash-screen",
         {
