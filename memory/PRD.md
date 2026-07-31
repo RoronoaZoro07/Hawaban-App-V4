@@ -40,3 +40,14 @@ Extends the existing SalesBeat app with an HR / Attendance / Leave module for sa
 
 ## Deferred
 - Push notifications (`EMERGENT_PUSH_KEY` provisioning) will be wired in when the user adds native push, after deployment.
+- New `admin` role (between sales_manager and super_admin) so manager leave requests flow up to Admin — requires cascading changes to `require_role`, `_manager_owns_request`, and the approver-notification logic.
+
+## Phase 10 — Polish & Insights (latest)
+- **HR Analytics tile** on admin & manager dashboards (`/hr/analytics/summary`): leaves-this-month by type + top late arrivals + total leave days + pending count.
+- **Permanent "On Leave Today" tile** — deep charcoal design (no purple gradient), always visible, empty-state included, tap opens a full sheet listing everyone on leave with FULL / HALF badges.
+- **Notification interactability** — hr_request_created notifications route to `/hr/pending-approvals?highlight={id}` and pulse-scroll to the exact row; hr_request_approved/rejected/cancelled route to `/hr/requests-history?highlight={id}` with the same pulse animation.
+- **Cancel-with-refund** on approved leaves (`POST /hr/requests/{id}/cancel`): full / half / none refund options adjust `leave_balances.used`; new `refunded_days` field on the request; salesman gets an `hr_request_cancelled` notification. UI exposed in RequestsHistoryScreen for managers/super_admin.
+- **City soft-delete** (`DELETE /cities/{id}`, super_admin only) — cities disappear from every picker (add retailer, dealer filters, city dropdowns) but existing dealers keep their references. Re-creating an existing name resurrects the row (idempotent).
+- **City filter dropdown** on DealersScreen — replaces the cluttered horizontal city-chip row with a single "Filter by city" dropdown chip that opens a bottom sheet; super_admin gets an inline delete button per city inside the sheet.
+- **Yellow (warning) tint on Assign Visits** salesman picker for anyone on approved leave — thicker 2-px border and darker text so it can never be mistaken for a normal available salesman.
+- **Global dark mode toggle** (More → Appearance sun/moon switch). Stored under `app_theme_mode` (AsyncStorage). `theme.colors` is mutated in place at boot before styles are computed, so both the legacy light screens and the dark HR section adopt the same palette. Toggling calls `Updates.reloadAsync()` for a clean JS reload.
